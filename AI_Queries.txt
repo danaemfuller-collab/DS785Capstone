@@ -1,0 +1,35 @@
+Query for line 116: 
+when should I just ungroup() vs groups. = "drop"?
+Response:
+⭐ Use ungroup() when you want to remove grouping entirely.
+⭐ Use .groups = "drop" when you want summarise() to return an ungrouped result.
+
+Query for line 124:
+how would I capture on a multi-row granularity where I need to force it as TRUE if there's at least one TRUE?
+Response:
+You want group‑level logic where a group should be marked TRUE if any row inside that group is TRUE. 
+In dplyr, the exact tool for that is any() inside a grouped pipeline.
+
+Query for line 182:183:
+here's the issue I'm having. I am currently using cumsum() to capture num of months with atypical behavior. I'm struggling to iterate thorugh
+rows and having a reset in cases where typical behavior returns. is there a way to reset my count and just get the most recent? I already have 
+my data set to arrange(desc(EOM)). Example: month 1 == 1 taper_run, month 2-7 = 0 taper_run, mo 8 and 9 == taper_run 1. I want to capture months 
+8 and 9 as the taper_run, not from month 1, as there was typical behavior in the middle of the dataset.
+
+Response:
+  mutate(
+    taper_count = {
+      x <- atypical_bal
+      # reverse scan: count until first FALSE
+      r <- rle(x)
+      # rle() is in descending EOM order, so r$values[1] is the most recent run
+      if (r$values[1]) r$lengths[1] else 0
+    }
+  ) 
+  
+Query for line 218:
+How do I only have a single value per Rel_ID. I already group_by(Rel_ID), but I'm still getting duplicates.
+Reponse:
+keep first row per Rel_ID
+df %>% distinct(Rel_ID, .keep_all = TRUE)
+

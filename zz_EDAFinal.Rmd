@@ -1,0 +1,662 @@
+---
+title: "EDA"
+author: "Danae Fuller"
+date: "2026-10-18"
+output: pdf_document
+---
+
+```{r, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r library block, echo=FALSE}
+library(corrplot)
+library(naniar)
+library(dplyr)
+library(ggplot2)
+library(gridExtra)
+library(caret)
+library(glmnet)
+library(GGally)
+library(tidyr)
+library(VIM)
+library(xgboost)
+library(flextable)
+library(forcats)
+library(readr)
+library(lubridate)
+library(zoo)
+library(car)
+library(scales)
+library(bestNormalize)
+library(arules)
+library(arulesViz)
+
+```
+
+```{r, echo=FALSE}
+#Pulling in data, confirming Primary_Acct contains a known value
+eda_df <- read_csv("data_for_EDA_filt.csv")
+eda_df <- eda_df %>%
+  filter(Primary_Acct != 0,
+         Retail_RetailPlus != 0)
+
+```
+```{r echo=FALSE}
+#Median imputing the the top 1% of Avg_Balances
+eda_df <- eda_df %>%
+  group_by(Primary_Acct) %>%
+  mutate(threshold = quantile(Avg_Bal, 0.99, na.rm = TRUE), #AI_Help clarification on syntax for set threshold to median impute top 1%
+         group_median = median(Avg_Bal, na.rm = TRUE),
+         Avg_Bal = if_else(Avg_Bal >= threshold, group_median, Avg_Bal)) %>%
+  ungroup() %>%
+  dplyr::select(-threshold, -group_median)
+
+```
+
+```{r echo=FALSE}
+#Explore Statistics in balance to determine the need to address the primary accounts differently based on their biggest expected difference
+#confirmed median imputation corrected significant outliers
+pa_1 <- eda_df %>%
+  filter(Primary_Acct == 1)
+summary(pa_1$Avg_Bal)
+ # Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
+ #  -6305    3472   10022   19705   22843 1534924 
+med_pa1 <- round(median(pa_1$Avg_Bal),0)
+
+pa_2 <- eda_df %>%
+  filter(Primary_Acct == 2)
+summary(pa_2$Avg_Bal)
+# Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
+#   0   24777   47687   80631   86182 4688955 
+med_pa2 <- round(median(pa_2$Avg_Bal),0)
+
+pa_3 <- eda_df %>%
+  filter(Primary_Acct == 3)
+summary(pa_3$Avg_Bal)
+ #  Min.  1st Qu.   Median     Mean  3rd Qu.     Max. 
+ # -1691.0    551.1   1624.5   5002.1   4700.2 436708.1 
+med_pa3 <- round(median(pa_3$Avg_Bal),0)
+
+pa_4 <- eda_df %>%
+  filter(Primary_Acct == 4)
+summary(pa_4$Avg_Bal)
+  #  Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
+  # -1935    1189    4314   13950   13949 2613442 
+med_pa4 <- round(median(pa_4$Avg_Bal),0)
+```
+```{r echo=FALSE}
+#looking at whether churn DD tapers are impacted by primary acct.
+pa_1  %>%
+  filter(Class == 1)%>%
+  summary()
+
+pa_2  %>%
+  filter(Class == 1)%>%
+  summary()
+
+pa_3  %>%
+  filter(Class == 1)%>%
+  summary()
+
+pa_4  %>%
+  filter(Class == 1)%>%
+  summary()
+
+##There was some difference found between different primary account types, with the greatest impact on taper seen in balance variables. primary account types with higher median balances, had longer intervention windows.The window for subscriptions happened to be longest (barely) in the taper_var related to subscriptions
+###Changes happen in the preceding 90 days of DD being lost
+###The majority of these behaviors happen between 0-14 days preceding DD loss
+
+
+```
+
+```{r echo =FALSE}
+Churn_Class <- eda_df %>%
+  filter(Class == 1)
+dim(Churn_Class)
+
+cc_pa1 <- eda_df %>%
+  filter(Class == 1, 
+         Primary_Acct == 1)
+dim(cc_pa1)
+#184
+
+cc_pa2 <- eda_df %>%
+  filter(Class == 1,
+         Primary_Acct == 2)
+dim(cc_pa2)
+#22
+
+cc_pa3 <- eda_df %>%
+  filter(Class == 1,
+         Primary_Acct == 3)
+dim(cc_pa3)
+#123
+
+cc_pa4 <- eda_df %>%
+  filter(Class == 1,
+         Primary_Acct == 4)
+dim(cc_pa4)
+# 529
+
+Ret_Class <- eda_df %>%
+  filter(Class == 0)
+dim(Ret_Class)
+
+rc_pa1 <- eda_df %>%
+  filter(Class == 0,
+         Primary_Acct == 1)
+dim(rc_pa1)
+#14588
+
+rc_pa2 <- eda_df %>%
+  filter(Class == 0,
+         Primary_Acct == 2)
+dim(rc_pa2)
+#1296
+
+rc_pa3 <- eda_df %>%
+  filter(Class == 0,
+         Primary_Acct == 3)
+dim(rc_pa3)
+#8208
+
+rc_pa4 <- eda_df %>%
+  filter(Class == 0,
+         Primary_Acct == 4)
+dim(rc_pa4)
+#26085
+
+median(cc_pa1$Avg_Bal)
+median(cc_pa2$Avg_Bal)
+median(cc_pa3$Avg_Bal)
+median(cc_pa4$Avg_Bal)
+median(cc_pa1$Swipes_Avg)
+median(cc_pa2$Swipes_Avg)
+median(cc_pa3$Swipes_Avg)
+median(cc_pa4$Swipes_Avg)
+mean(cc_pa1$Swipes_Avg)
+mean(cc_pa2$Swipes_Avg)
+mean(cc_pa3$Swipes_Avg)
+mean(cc_pa4$Swipes_Avg)
+```
+
+```{r fig.height= 7, fig.width=5, echo=FALSE}
+Churn_Class %>%
+  ggplot( aes(Primary_Acct)) +
+  geom_bar(color = "pink4", fill="pink2") +
+  labs(title = "Primary Account Distribution") +
+  geom_text(stat = "count",
+            aes(label = after_stat(count)),
+            vjust = -0.3) +
+  theme_bw()
+
+Ret_Class %>%
+  ggplot( aes(Primary_Acct))+
+  geom_bar(color = "navy", fill="green4")+
+  labs(title = "Primary Account Distribution")+
+    geom_text(stat = "count",
+            aes(label = after_stat(count)),
+            vjust = -2) +
+  theme_bw()
+
+eda_df %>%
+  ggplot(aes(x = Primary_Acct))+
+  geom_bar(fill = "lightgray")+
+  labs(title = "Primary Account Distribution",
+       x = "Primary Account",
+       y = "Distinct Relationship Count") +
+    geom_text(stat = "count",
+            aes(label = after_stat(count)),
+            vjust = 1) +
+  theme_bw()
+
+table(eda_df$Primary_Acct, eda_df$Class) #AI_Help I wasn't sure if you could capture two specifics with the table() function
+
+ggplot(plot_df, aes(x = Primary_Acct, 
+                    y = pct, 
+                    fill = as.factor(Class))) +
+  geom_col() +
+  geom_text(aes(label = scales::percent(pct)),
+            position = position_stack(vjust = 1.02),
+            color = "black",
+            size = 4) +
+  scale_fill_manual(
+    name = "Class",
+    values = c("lightblue", "gray"),
+    labels = c("Retained", "Churned")
+  ) +
+  labs(title = "Primary Account Distribution by Account Type",
+       y = "Percentage",
+       x = "Primary Acount") +
+  theme_minimal()
+
+eda_df %>%
+  ggplot(aes(Primary_Acct, fill = Class)) +
+  geom_bar() +
+  labs(title = "Primary Account Distribution") +
+    geom_text(stat = "count",
+            aes(label = after_stat(count)),
+            vjust = -0.3) +
+  theme_bw()
+
+eda_df %>%
+  ggplot( aes(Retail_RetailPlus)) +
+  geom_bar(color = "black", fill="gray") +
+  labs(title = "Distribution of Retail vs. RetailPlus") +
+  geom_text(stat = "count",
+            aes(label = after_stat(count)),
+            vjust = -0.3) +
+  theme_bw()
+
+eda_df %>%
+  ggplot( aes(All_Loans)) +
+  geom_histogram(color = "black", fill="gray") +
+  labs(title = "Distribution of Retail vs. RetailPlus") +
+  geom_text(stat = "count",
+            aes(label = after_stat(count)),
+            vjust = -0.3) +
+  theme_bw()
+
+eda_df %>%
+  ggplot( aes(Rel_Divers)) +
+  geom_bar(color = "black", fill="gray") +
+  labs(title = "Distribution of Retail vs. RetailPlus") +
+  geom_text(stat = "count",
+            aes(label = after_stat(count)),
+            vjust = -0.3) +
+  theme_bw()
+
+eda_df %>%
+  ggplot( aes(Swipes_Log1)) +
+  geom_histogram(color = "black", fill="gray") +
+  labs(title = "Distribution of Retail vs. RetailPlus") +
+  theme_bw()
+
+eda_df %>%
+  ggplot( aes(YJ_Bal)) +
+  geom_histogram(color = "black", fill="gray") +
+  labs(title = "Distribution of Retail vs. RetailPlus") +
+  theme_bw()
+
+eda_df %>%
+  ggplot( aes(YJ_DD_Amount)) +
+  geom_histogram(color = "black", fill="gray") +
+  labs(title = "Distribution of Retail vs. RetailPlus") +
+  theme_bw()
+
+Churn_Class %>%
+  ggplot( aes(Bal_taper)) +
+  geom_bar(color = "black", fill="gray") +
+  labs(title = "Distribution of Retail vs. RetailPlus") +
+  theme_bw()
+
+Ret_Class %>%
+  ggplot( aes(Bal_taper)) +
+  geom_bar(color = "black", fill="gray") +
+  labs(title = "Distribution of Retail vs. RetailPlus") +
+  theme_bw()
+
+eda_df %>%
+  ggplot( aes(DD_Amount_taper)) +
+  geom_bar(color = "black", fill="gray") +
+  labs(title = "Distribution of Retail vs. RetailPlus") +
+  theme_bw()
+
+eda_df %>%
+  ggplot( aes(Swipes_taper)) +
+  geom_bar(color = "black", fill="gray") +
+  labs(title = "Distribution of Retail vs. RetailPlus") +
+  theme_bw()
+###
+# Rate of Churn
+# Takeaways: 1: 1.25%    2: 1.68%    3: 1.48%    4: 1.98%
+#   1 makes sense to have the lowest churn, given it is the most competitive product
+#   2 has the highest impact, given this acct will have highest avg balances
+#   3 is intentional acct choice, decent product product, so middle of the road churn makes sense. interesting it's not higher given lower bal usually associated with   #     churn
+#   4 Is the 'free' cking/non-interest bearing acct. this higher overall churn make sense given cust usually are less invested bank-- less sticky
+###
+```
+
+
+```{r echo =FALSE}
+#create numeric subsets of subsets
+Churn_Num <- Churn_Class %>%
+  dplyr::select(-Rel_ID, -Swipes_Avg_Bin)
+
+Ret_Num <- Ret_Class %>%
+  dplyr::select(-Rel_ID, -Swipes_Avg_Bin)
+colnames(Churn_Num)
+#reorder(Class, )
+```
+
+```{r echo=FALSE}
+#Sampling the majority class to run correlation using monty carlo sampling
+set.seed(123)
+maj_s1 <- Ret_Class[sample(1:nrow(Ret_Class), size = nrow(Churn_Class), replace = FALSE),]
+
+set.seed(453)
+maj_s2 <- Ret_Class[sample(1:nrow(Ret_Class), size = nrow(Churn_Class), replace = FALSE),]
+
+set.seed(87444)
+maj_s3 <- Ret_Class[sample(1:nrow(Ret_Class), size = nrow(Churn_Class), replace = FALSE),]
+
+set.seed(35)
+maj_s4 <- Ret_Class[sample(1:nrow(Ret_Class), size = nrow(Churn_Class), replace = FALSE),]
+
+set.seed(525600)
+maj_s5 <- Ret_Class[sample(1:nrow(Ret_Class), size = nrow(Churn_Class), replace = FALSE),]
+
+set.seed(1000)
+maj_s6 <- Ret_Class[sample(1:nrow(Ret_Class), size = nrow(Churn_Class), replace = FALSE),]
+
+set.seed(777)
+maj_s7 <- Ret_Class[sample(1:nrow(Ret_Class), size = nrow(Churn_Class), replace = FALSE),]
+
+sample_filt01 <- rbind(maj_s1, Churn_Class)
+sample_filt02 <- rbind(maj_s2, Churn_Class)
+sample_filt03 <- rbind(maj_s3, Churn_Class)
+sample_filt04 <- rbind(maj_s4, Churn_Class)
+sample_filt05 <- rbind(maj_s5, Churn_Class)
+sample_filt06 <- rbind(maj_s6, Churn_Class)
+sample_filt07 <- rbind(maj_s7, Churn_Class)
+```
+
+```{r}
+samp_filt01_num <- sample_filt01 %>%
+  dplyr::select(-Rel_ID, -Swipes_Avg_Bin)
+samp_filt02_num <- sample_filt02 %>%
+  dplyr::select(-Rel_ID, -Swipes_Avg_Bin)
+samp_filt03_num <- sample_filt03 %>%
+  dplyr::select(-Rel_ID, -Swipes_Avg_Bin)
+samp_filt04_num <- sample_filt04 %>%
+  dplyr::select(-Rel_ID, -Swipes_Avg_Bin)
+samp_filt05_num <- sample_filt05 %>%
+  dplyr::select(-Rel_ID, -Swipes_Avg_Bin)
+samp_filt06_num <- sample_filt06 %>%
+  dplyr::select(-Rel_ID, -Swipes_Avg_Bin)
+samp_filt07_num <- sample_filt07 %>%
+  dplyr::select(-Rel_ID, -Swipes_Avg_Bin)
+```
+
+```{r fig.height=10, fig.width=10}
+
+corrplot(cor(samp_filt01_num, method = "spearman"),
+         addCoef.col = "black",
+         number.cex = 0.5,
+         number.digits = 2,
+         diag = TRUE,
+         type= "upper",
+         method = "shade",
+         tl.cex = 0.6)
+
+corrplot(cor(samp_filt02_num, method = "spearman"),
+         addCoef.col = "black",
+         number.cex = 0.5,
+         number.digits = 2,
+         diag = TRUE,
+         type= "upper",
+         method = "shade",
+         tl.cex = 0.6)
+
+corrplot(cor(samp_filt03_num, method = "spearman"),
+         addCoef.col = "black",
+         number.cex = 0.5,
+         number.digits = 2,
+         diag = TRUE,
+         type= "upper",
+         method = "shade",
+         tl.cex = 0.6)
+
+corrplot(cor(samp_filt04_num, method = "spearman"),
+         addCoef.col = "black",
+         number.cex = 0.5,
+         number.digits = 2,
+         diag = TRUE,
+         type= "upper",
+         method = "shade",
+         tl.cex = 0.6)
+
+corrplot(cor(samp_filt05_num, method = "spearman"),
+         addCoef.col = "black",
+         number.cex = 0.5,
+         number.digits = 2,
+         diag = TRUE,
+         type= "upper",
+         method = "shade",
+         tl.cex = 0.6)
+
+corrplot(cor(samp_filt06_num, method = "spearman"),
+         addCoef.col = "black",
+         number.cex = 0.5,
+         number.digits = 2,
+         diag = TRUE,
+         type= "upper",
+         method = "shade",
+         tl.cex = 0.6)
+
+corrplot(cor(samp_filt07_num, method = "spearman"),
+         order = "hclust",
+         addCoef.col = "black",
+         number.cex = 0.5,
+         number.digits = 2,
+         diag = TRUE,
+         type= "lower",
+         method = "shade",
+         tl.cex = 0.6)
+#sampling looks consistent in correlation plots, proceeed. final correlation plot groups for ease of readability
+```
+
+
+
+```{r fig.height = 8, fig.width = 12, echo =FALSE}
+vi_gr_pa <- eda_df %>%
+  mutate(Primary_Acct = as.factor(Primary_Acct))
+violin_primary_acct_bal <- ggplot(data= vi_gr_pa, aes(y= Primary_Acct, x = Avg_Bal/1000, fill= Primary_Acct))+
+  geom_violin(draw_quantiles = c(0.25, 0.5, 0.75))+
+  theme_minimal()+
+  labs(title = "Common Behavioral Difference between Primary Account Relationships",
+       y= "Primary Account",
+       x= "Total Average Relationship Balances (In Thousands USD)")
+violin_primary_acct_bal+ scale_fill_manual(name = "Primary Accts", values = c("navy", "gold3", "brown4", "green4"))+
+  geom_vline(xintercept = med_pa1/1000, color = "blue", linewidth = 1.5, alpha = 0.4, linetype = "solid") +
+    geom_vline(xintercept = med_pa2/1000, color = "gold3", linewidth = 1.5, alpha = 0.4, linetype = "solid") +
+    geom_vline(xintercept = med_pa3/1000, color = "brown4", linewidth = 1.5, alpha = 0.4, linetype = "solid") +
+    geom_vline(xintercept = med_pa4/1000, color = "green4", linewidth = 1.5, alpha = 0.4, linetype = "solid")
+```
+
+```{r, fig.height=10, fig.width=10, echo=FALSE}
+#needed to remove aliasing variables (med/mean)
+red_v1 <- samp_filt07_num  %>%
+  dplyr::select(Bal_taper, DD_Amount_taper, DD_Count_taper, Swipes_taper, Subs_taper, Primary_Acct, Retail_RetailPlus, Rel_Divers,
+                  Rel_Age_mo, Avg_Acct_Age_mo, Med_DD_Amount, Avg_Bal, Med_Bal, Sum_DD_Count, Internal_CC, All_Loans, Subscription_Med, 
+                  Swipes_Med, YJ_Bal, YJ_DD_Amount, YJ_DD_Count, Log1_DD_Count, Subscription_YJ, Subscription_Log1, Swipes_YJ, Swipes_Log1, Class)
+
+red_v2 <- samp_filt07_num  %>%
+  dplyr::select(Bal_taper, DD_Amount_taper, DD_Count_taper, Swipes_taper, Primary_Acct, Retail_RetailPlus, Rel_Divers,
+                Rel_Age_mo, Med_DD_Amount, Internal_CC, All_Loans, YJ_Bal, YJ_DD_Amount, Log1_DD_Count, Swipes_Log1, Class, Swipes_taper)
+
+red_v3 <- samp_filt07_num  %>%
+  dplyr::select(Bal_taper, DD_Amount_taper, Swipes_taper, Primary_Acct, Retail_RetailPlus, Rel_Divers,
+                Rel_Age_mo, All_Loans, YJ_Bal, YJ_DD_Amount, Swipes_Log1, Swipes_taper, All_Loans, Class)
+fit_red_v1 <- glm(Class~., data = red_v1, family = "binomial")
+fit_red_v2 <- glm(Class~., data = red_v2, family = "binomial")
+fit_red_v3 <- glm(Class~., data = red_v3, family = "binomial")
+
+vif(fit_red_v1)
+vif(fit_red_v2)
+vif(fit_red_v3)
+
+```
+
+```{r echo =FALSE}
+corrplot(cor(red_v3, method = "spearman"),
+         order = "hclust",
+         addCoef.col = "black",
+         number.cex = 0.5,
+         number.digits = 2,
+         diag = FALSE,
+         type= "lower",
+         method = "shade",
+         tl.cex = 0.6)
+```
+```{r}
+dim(Ret_Class)
+dim(Churn_Class)
+reduced_df <- rbind(Ret_Class, Churn_Class)
+dim(reduced_df)
+
+reduced_df <- reduced_df%>%
+  dplyr::select(Rel_ID, Class, Bal_taper, Swipes_taper, Primary_Acct, Retail_RetailPlus, Rel_Divers, Rel_Age_mo, All_Loans, YJ_Bal, YJ_DD_Amount, Swipes_Log1)
+
+n_distinct(Churn_Class%>% filter(Primary_Acct==4))
+  
+```
+
+```{r echo=FALSE}
+#Creating factorized variables for association rules eval
+
+churn_class_disc <- Churn_Class %>%
+  mutate(Bal_taper = as.factor(Bal_taper),
+         DD_Amount_taper = as.factor(DD_Amount_taper),
+         DD_Count_taper = as.factor(DD_Count_taper), 
+         Swipes_taper = as.factor(Swipes_taper),
+         Primary_Acct = as.factor(Primary_Acct),
+         Retail_RetailPlus = as.factor(Retail_RetailPlus), 
+         Rel_Divers = as.factor(Rel_Divers), 
+         Rel_Age_bin = case_when(Rel_Age_mo >= 1 & Rel_Age_mo < 12  ~ "< 1 Year",
+                                    Rel_Age_mo >= 12 & Rel_Age_mo < 60 ~ "1-5 Years",
+                                    Rel_Age_mo >= 60 & Rel_Age_mo < 120 ~ "5-10 Years",
+                                    Rel_Age_mo >= 120 & Rel_Age_mo < 240 ~ "10-20 Years",
+                                    Rel_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_Acct_Age_bin = case_when(Avg_Acct_Age_mo >= 1 & Avg_Acct_Age_mo < 12  ~ "< 1 Year",
+                                      Avg_Acct_Age_mo >= 12 & Avg_Acct_Age_mo < 60 ~ "1-5 Years",
+                                      Avg_Acct_Age_mo >= 60 & Avg_Acct_Age_mo < 120 ~ "5-10 Years",
+                                      Avg_Acct_Age_mo >= 120 & Avg_Acct_Age_mo < 240 ~ "10-20 Years",
+                                      Avg_Acct_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_DD_Amount = case_when(Avg_DD_Amount < 100 ~ "Less than $100",
+                                   Avg_DD_Amount >= 100 & Avg_DD_Amount < 500  ~ "$100-$499",
+                                   Avg_DD_Amount >= 500 & Avg_DD_Amount < 1200 ~ "$500-$1,199",
+                                   Avg_DD_Amount >= 1200 & Avg_DD_Amount < 1999 ~ "$1,200-$1,199",
+                                   Avg_DD_Amount >= 2000 & Avg_DD_Amount < 4999 ~ "$2,000-$4,999",
+                                   Avg_DD_Amount >= 5000 & Avg_DD_Amount < 9999 ~ "$5,000-$9,999",
+                                   Avg_DD_Amount >= 10000 & Avg_DD_Amount < 19999 ~ "$10,000-$19,999",
+                                   Avg_DD_Amount >= 40 ~ "> 20,000"),
+         Avg_Bal = case_when(Avg_Bal < 0 ~ "Negative Balance",
+                                   Avg_Bal >= 0 & Avg_Bal < 500  ~ "$0-$499",
+                                   Avg_Bal >= 500 & Avg_Bal < 1200 ~ "$500-$1,199",
+                                   Avg_Bal >= 1200 & Avg_Bal < 1999 ~ "$1,200-$1,199",
+                                   Avg_Bal >= 2000 & Avg_Bal < 4999 ~ "$2,000-$4,999",
+                                   Avg_Bal >= 5000 & Avg_Bal < 9999 ~ "$5,000-$9,999",
+                                   Avg_Bal >= 10000 & Avg_Bal < 19999 ~ "$10,000-$19,999",
+                                   Avg_Bal >= 40 ~ "> 20,000"),
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         Internal_CC = as.factor(Internal_CC), 
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         All_Loans = as.factor(All_Loans),
+         )%>%
+  dplyr::select(-Rel_ID, -Subs_taper, -Med_DD_Amount, -Med_Bal, -Subscription_Avg, -Subscription_Med, -Subscription_YJ, -Subscription_Log1, -YJ_Bal, -YJ_DD_Amount, -YJ_DD_Count, -Log1_DD_Count, -Swipes_YJ, -Swipes_Log1, -Swipes_Avg, -Swipes_Med, -Avg_Acct_Age_mo, -Rel_Age_mo, -Class, -Bal_taper, -DD_Amount_taper, -DD_Count_taper, -Swipes_taper, -All_Loans, -Internal_CC)%>%
+  mutate(across(where(is.character), factor),
+         across(where(is.numeric), factor))
+
+churn_class_disc_trans <- as(churn_class_disc, "transactions")
+```
+
+```{r echo =FALSE}
+#Creating factorized variables for association rules eval
+
+ret_class_disc <- Ret_Class %>%
+  mutate(Bal_taper = as.factor(Bal_taper),
+         DD_Amount_taper = as.factor(DD_Amount_taper),
+         DD_Count_taper = as.factor(DD_Count_taper), 
+         Swipes_taper = as.factor(Swipes_taper),
+         Primary_Acct = as.factor(Primary_Acct),
+         Retail_RetailPlus = as.factor(Retail_RetailPlus), 
+         Rel_Divers = as.factor(Rel_Divers), 
+         Rel_Age_bin = case_when(Rel_Age_mo >= 1 & Rel_Age_mo < 12  ~ "< 1 Year",
+                                    Rel_Age_mo >= 12 & Rel_Age_mo < 60 ~ "1-5 Years",
+                                    Rel_Age_mo >= 60 & Rel_Age_mo < 120 ~ "5-10 Years",
+                                    Rel_Age_mo >= 120 & Rel_Age_mo < 240 ~ "10-20 Years",
+                                    Rel_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_Acct_Age_bin = case_when(Avg_Acct_Age_mo >= 1 & Avg_Acct_Age_mo < 12  ~ "< 1 Year",
+                                      Avg_Acct_Age_mo >= 12 & Avg_Acct_Age_mo < 60 ~ "1-5 Years",
+                                      Avg_Acct_Age_mo >= 60 & Avg_Acct_Age_mo < 120 ~ "5-10 Years",
+                                      Avg_Acct_Age_mo >= 120 & Avg_Acct_Age_mo < 240 ~ "10-20 Years",
+                                      Avg_Acct_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_DD_Amount = case_when(Avg_DD_Amount < 100 ~ "Less than $100",
+                                   Avg_DD_Amount >= 100 & Avg_DD_Amount < 500  ~ "$100-$499",
+                                   Avg_DD_Amount >= 500 & Avg_DD_Amount < 1200 ~ "$500-$1,199",
+                                   Avg_DD_Amount >= 1200 & Avg_DD_Amount < 1999 ~ "$1,200-$1,199",
+                                   Avg_DD_Amount >= 2000 & Avg_DD_Amount < 4999 ~ "$2,000-$4,999",
+                                   Avg_DD_Amount >= 5000 & Avg_DD_Amount < 9999 ~ "$5,000-$9,999",
+                                   Avg_DD_Amount >= 10000 & Avg_DD_Amount < 19999 ~ "$10,000-$19,999",
+                                   Avg_DD_Amount >= 40 ~ "> 20,000"),
+         Avg_Bal = case_when(Avg_Bal < 0 ~ "Negative Balance",
+                                   Avg_Bal >= 0 & Avg_Bal < 500  ~ "$0-$499",
+                                   Avg_Bal >= 500 & Avg_Bal < 1200 ~ "$500-$1,199",
+                                   Avg_Bal >= 1200 & Avg_Bal < 1999 ~ "$1,200-$1,199",
+                                   Avg_Bal >= 2000 & Avg_Bal < 4999 ~ "$2,000-$4,999",
+                                   Avg_Bal >= 5000 & Avg_Bal < 9999 ~ "$5,000-$9,999",
+                                   Avg_Bal >= 10000 & Avg_Bal < 19999 ~ "$10,000-$19,999",
+                                   Avg_Bal >= 40 ~ "> 20,000"),
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         Internal_CC = as.factor(Internal_CC), 
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         All_Loans = as.factor(All_Loans),
+         )%>%
+  dplyr::select(-Rel_ID, -Subs_taper, -Med_DD_Amount, -Med_Bal, -Subscription_Avg, -Subscription_Med, -Subscription_YJ, -Subscription_Log1, -YJ_Bal, -YJ_DD_Amount, -YJ_DD_Count, -Log1_DD_Count, -Swipes_YJ, -Swipes_Log1, -Swipes_Avg, -Swipes_Med, -Avg_Acct_Age_mo, -Rel_Age_mo, -Class, -Bal_taper, -DD_Amount_taper, -DD_Count_taper, -Swipes_taper, -All_Loans, -Internal_CC)%>%
+  mutate(across(where(is.character), factor),
+         across(where(is.numeric), factor))
+
+ret_class_disc_trans <- as(churn_class_disc, "transactions")
+```
+
+```{r echo=FALSE}
+#Creating factorized variables for association rules eval
+
+sample07_disc <- sample_filt07 %>%
+  mutate(Bal_taper = as.factor(Bal_taper),
+         DD_Amount_taper = as.factor(DD_Amount_taper),
+         DD_Count_taper = as.factor(DD_Count_taper), 
+         Swipes_taper = as.factor(Swipes_taper),
+         Primary_Acct = as.factor(Primary_Acct),
+         Retail_RetailPlus = as.factor(Retail_RetailPlus), 
+         Rel_Divers = as.factor(Rel_Divers), 
+         Rel_Age_bin = case_when(Rel_Age_mo >= 1 & Rel_Age_mo < 12  ~ "< 1 Year",
+                                    Rel_Age_mo >= 12 & Rel_Age_mo < 60 ~ "1-5 Years",
+                                    Rel_Age_mo >= 60 & Rel_Age_mo < 120 ~ "5-10 Years",
+                                    Rel_Age_mo >= 120 & Rel_Age_mo < 240 ~ "10-20 Years",
+                                    Rel_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_Acct_Age_bin = case_when(Avg_Acct_Age_mo >= 1 & Avg_Acct_Age_mo < 12  ~ "< 1 Year",
+                                      Avg_Acct_Age_mo >= 12 & Avg_Acct_Age_mo < 60 ~ "1-5 Years",
+                                      Avg_Acct_Age_mo >= 60 & Avg_Acct_Age_mo < 120 ~ "5-10 Years",
+                                      Avg_Acct_Age_mo >= 120 & Avg_Acct_Age_mo < 240 ~ "10-20 Years",
+                                      Avg_Acct_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_DD_Amount = case_when(Avg_DD_Amount < 100 ~ "Less than $100",
+                                   Avg_DD_Amount >= 100 & Avg_DD_Amount < 500  ~ "$100-$499",
+                                   Avg_DD_Amount >= 500 & Avg_DD_Amount < 1200 ~ "$500-$1,199",
+                                   Avg_DD_Amount >= 1200 & Avg_DD_Amount < 1999 ~ "$1,200-$1,199",
+                                   Avg_DD_Amount >= 2000 & Avg_DD_Amount < 4999 ~ "$2,000-$4,999",
+                                   Avg_DD_Amount >= 5000 & Avg_DD_Amount < 9999 ~ "$5,000-$9,999",
+                                   Avg_DD_Amount >= 10000 & Avg_DD_Amount < 19999 ~ "$10,000-$19,999",
+                                   Avg_DD_Amount >= 40 ~ "> 20,000"),
+         Avg_Bal = case_when(Avg_Bal < 0 ~ "Negative Balance",
+                                   Avg_Bal >= 0 & Avg_Bal < 500  ~ "$0-$499",
+                                   Avg_Bal >= 500 & Avg_Bal < 1200 ~ "$500-$1,199",
+                                   Avg_Bal >= 1200 & Avg_Bal < 1999 ~ "$1,200-$1,199",
+                                   Avg_Bal >= 2000 & Avg_Bal < 4999 ~ "$2,000-$4,999",
+                                   Avg_Bal >= 5000 & Avg_Bal < 9999 ~ "$5,000-$9,999",
+                                   Avg_Bal >= 10000 & Avg_Bal < 19999 ~ "$10,000-$19,999",
+                                   Avg_Bal >= 40 ~ "> 20,000"),
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         Internal_CC = as.factor(Internal_CC), 
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         All_Loans = as.factor(All_Loans),
+         )%>%
+  dplyr::select(-Rel_ID, -Subs_taper, -Med_DD_Amount, -Med_Bal, -Subscription_Avg, -Subscription_Med, -Subscription_YJ, -Subscription_Log1, -YJ_Bal, -YJ_DD_Amount, -YJ_DD_Count, -Log1_DD_Count, -Swipes_YJ, -Swipes_Log1, -Swipes_Avg, -Swipes_Med, -Avg_Acct_Age_mo, -Rel_Age_mo, -Bal_taper, -DD_Amount_taper, -DD_Count_taper, -Swipes_taper, -All_Loans, -Internal_CC, -Avg_Acct_Age_bin, -Retail_RetailPlus)%>%
+  mutate(across(where(is.character), factor),
+         across(where(is.numeric), factor))
+
+sample07_trans <- as(sample07_disc, "transactions")
+```
+

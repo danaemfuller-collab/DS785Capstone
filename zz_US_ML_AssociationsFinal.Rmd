@@ -1,0 +1,593 @@
+---
+title: 'Unsupervised ML: Associations'
+author: "Danae Fuller"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r library block, echo=FALSE}
+library(naniar)
+library(dplyr)
+library(ggplot2)
+library(caret)
+library(glmnet)
+library(GGally)
+library(tidyr)
+library(VIM)
+library(xgboost)
+library(flextable)
+library(forcats)
+library(readr)
+library(lubridate)
+library(zoo)
+library(car)
+library(scales)
+library(bestNormalize)
+library(arules)
+library(arulesViz)
+library(pROC)
+library(randomForest)
+library(PRROC)
+
+```
+
+#Association Rules Exploration
+```{r}
+# itemFrequencyPlot(churn_class_disc_trans, support = 0.2) 
+# itemFrequencyPlot(ret_class_disc_trans, support = 0.2) 
+
+churn_rules_c9 = apriori(churn_class_disc_trans, parameter = list(support = 0.2, confidence = 0.9)) #AI_Help to determine reasonable support and confidence settings
+ret_rules_c9 = apriori(ret_class_disc_trans, parameter = list(support = 0.2, confidence = 0.9))
+
+summary(churn_rules_c9)
+summary(ret_rules_c9)
+
+ret_subRules = head(churn_rules_c9, n= 10, by = "lift")
+churn_subRules = head(ret_rules_c9, n= 10, by = "lift")
+
+inspect(ret_subRules)
+inspect(churn_subRules)
+
+sample07_rules_c9 = apriori(sample07_trans, parameter = list(support = 0.01, confidence = 0.8))
+summary(sample07_rules_c9)
+
+```
+
+```{r echo=FALSE}
+samp07_rhs = attr(sample07_rules_c9, "rhs")
+
+churn_rhs_rules <- subset(sample07_rules_c9, rhs %in% "Class=1")
+subrules_churn <- head(churn_rhs_rules, n = 10, by = c("lift", "support"))
+inspect(subrules_churn)
+
+ret_rhs_rules <- subset(sample07_rules_c9, rhs %in% "Class=0")
+subrules_ret <- head(ret_rhs_rules, n = 10, by = c("lift", "support"))
+inspect(subrules_ret)
+
+#Association Rule findings Table
+churn_rule_findings <- data.frame(Antecedent =c("Avg_DD_Amount=$1,200-$1,999
+                                                Sum_DD_Count=2
+                                                Rel_Age_bin=1-5 Years",
+                                                "Primary_Acct=4
+                                                Swipes_Avg_Bin=11-20
+                                                Rel_Age_bin=< 1 Year", 
+                                                "Rel_Divers=0
+                                                Avg_Bal=$0-$499
+                                                Sum_DD_Count=1
+                                                Swipes_Avg_Bin=0",
+                                                "Rel_Divers=0
+                                                Sum_DD_Count=2
+                                                Swipes_Avg_Bin=0
+                                                Rel_Age_bin=10-20 Years",
+                                                "Rel_Divers=0,
+                                                Sum_DD_Count=2,
+                                                Swipes_Avg_Bin=0,
+                                                Rel_Age_bin=10-20 Years"),
+                                        Consequent =c("Class = 1",
+                                                      "Class = 1","Class = 1",
+                                                      "Class = 1","Class = 1"),
+                                        Count =c(18,20,18,18,23),
+                                        Support =c(0.0105,0.0117,0.0105,0.0105,0.0134),
+                                        Confidence =c(1.00, 0.95, 0.95, 0.95, 0.92),
+                                        Lift =c(2.00,1.90,1.89,1.89,1.84))
+churn_rule_findings %>%
+  flextable()
+```
+
+
+```{r echo=FALSE}
+#sampling by class
+set.seed(8675309)
+maj_pa1 <- rc_pa1[sample(1:nrow(rc_pa1), size = nrow(cc_pa1), replace = FALSE),]
+
+set.seed(8675309)
+maj_pa2 <- rc_pa2[sample(1:nrow(rc_pa2), size = nrow(cc_pa2), replace = FALSE),]
+
+set.seed(8675309)
+maj_pa3 <- rc_pa3[sample(1:nrow(rc_pa3), size = nrow(cc_pa3), replace = FALSE),]
+
+set.seed(8675309)
+maj_pa4 <- rc_pa4[sample(1:nrow(rc_pa4), size = nrow(cc_pa4), replace = FALSE),]
+```
+
+```{r echo =FALSE}
+#Joining all samples to my minority classes
+
+sample_pa1 <- rbind(cc_pa1, maj_pa1)
+sample_pa2 <- rbind(cc_pa2, maj_pa2)
+sample_pa3 <- rbind(cc_pa3, maj_pa3)
+sample_pa4 <- rbind(cc_pa4, maj_pa4)
+```
+
+```{r echo=FALSE}
+#build out the discrete datasets related to their specific IQRs
+#summary(sample_pa1)
+samp_pa1_disc <- sample_pa1 %>%
+  mutate(Bal_taper = as.factor(Bal_taper),
+         DD_Amount_taper = as.factor(DD_Amount_taper),
+         DD_Count_taper = as.factor(DD_Count_taper), 
+         Swipes_taper = as.factor(Swipes_taper),
+         Retail_RetailPlus = as.factor(Retail_RetailPlus),
+          Rel_Divers = case_when(Rel_Divers < 0.5  ~ "< 0.5 Diversity",
+                                    Rel_Divers >= 0.51 & Rel_Divers < .8 ~ "0.51-0.79 Diversity",
+                                    Rel_Divers >= 0.81 & Rel_Divers < 1 ~ "0.81-0.99 Diversity",
+                                    Rel_Divers >= 1 & Rel_Divers < 1.2 ~ "1-1.19 Diversity",
+                                    Rel_Divers >= 1.2 ~ "> 1.2 Diversity"),
+         Rel_Age_bin = case_when(Rel_Age_mo >= 1 & Rel_Age_mo < 12  ~ "< 1 Year",
+                                    Rel_Age_mo >= 12 & Rel_Age_mo < 60 ~ "1-5 Years",
+                                    Rel_Age_mo >= 60 & Rel_Age_mo < 120 ~ "5-10 Years",
+                                    Rel_Age_mo >= 120 & Rel_Age_mo < 240 ~ "10-20 Years",
+                                    Rel_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_Acct_Age_bin = case_when(Avg_Acct_Age_mo >= 1 & Avg_Acct_Age_mo < 12  ~ "< 1 Year",
+                                      Avg_Acct_Age_mo >= 12 & Avg_Acct_Age_mo < 60 ~ "1-5 Years",
+                                      Avg_Acct_Age_mo >= 60 & Avg_Acct_Age_mo < 120 ~ "5-10 Years",
+                                      Avg_Acct_Age_mo >= 120 & Avg_Acct_Age_mo < 240 ~ "10-20 Years",
+                                      Avg_Acct_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_DD_Amount = case_when(Avg_DD_Amount < 100 ~ "Less than $100",
+                                   Avg_DD_Amount >= 100 & Avg_DD_Amount < 500  ~ "$100-$499",
+                                   Avg_DD_Amount >= 500 & Avg_DD_Amount < 1200 ~ "$500-$1,199",
+                                   Avg_DD_Amount >= 1200 & Avg_DD_Amount < 1999 ~ "$1,200-$1,999",
+                                   Avg_DD_Amount >= 2000 & Avg_DD_Amount < 4999 ~ "$2,000-$4,999",
+                                   Avg_DD_Amount >= 5000 & Avg_DD_Amount < 9999 ~ "$5,000-$9,999",
+                                   Avg_DD_Amount >= 10000 & Avg_DD_Amount < 19999 ~ "$10,000-$19,999",
+                                   Avg_DD_Amount >= 40 ~ "> 20,000"),
+         Avg_Bal = case_when(Avg_Bal < 0 ~ "Negative Balance",
+                                   Avg_Bal >= 0 & Avg_Bal < 500  ~ "$0-$499",
+                                   Avg_Bal >= 500 & Avg_Bal < 1200 ~ "$500-$1,199",
+                                   Avg_Bal >= 1200 & Avg_Bal < 1999 ~ "$1,200-$1,999",
+                                   Avg_Bal >= 2000 & Avg_Bal < 4999 ~ "$2,000-$4,999",
+                                   Avg_Bal >= 5000 & Avg_Bal < 9999 ~ "$5,000-$9,999",
+                                   Avg_Bal >= 10000 & Avg_Bal < 19999 ~ "$10,000-$19,999",
+                                   Avg_Bal >= 20000 ~ "> 20,000"),
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         Internal_CC = as.factor(Internal_CC), 
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         All_Loans = as.factor(All_Loans),
+         )%>%
+  dplyr::select(-Rel_ID, -Subs_taper, -Med_DD_Amount, -Med_Bal, -Subscription_Avg, -Subscription_Med, -Subscription_YJ, -Subscription_Log1, -YJ_Bal, -YJ_DD_Amount, -YJ_DD_Count, -Log1_DD_Count, -Swipes_YJ, -Swipes_Log1, -Swipes_Avg, -Swipes_Med, -Avg_Acct_Age_mo, -Rel_Age_mo, -Bal_taper, -DD_Amount_taper, -DD_Count_taper, -Swipes_taper, -All_Loans, -Internal_CC, -Avg_Acct_Age_bin, -Retail_RetailPlus, -Primary_Acct)%>%
+  mutate(across(where(is.character), factor),
+         across(where(is.numeric), factor))
+
+samp_pa1_trans <- as(samp_pa1_disc, "transactions")
+
+summary(sample_pa2)
+samp_pa2_disc <- sample_pa2 %>%
+  mutate(Bal_taper = as.factor(Bal_taper),
+         DD_Amount_taper = as.factor(DD_Amount_taper),
+         DD_Count_taper = as.factor(DD_Count_taper), 
+         Swipes_taper = as.factor(Swipes_taper),
+         Retail_RetailPlus = as.factor(Retail_RetailPlus),
+          Rel_Divers = case_when(Rel_Divers < 0.5  ~ "< 0.5 Diversity",
+                                    Rel_Divers >= 0.51 & Rel_Divers < .8 ~ "0.51-0.79 Diversity",
+                                    Rel_Divers >= 0.81 & Rel_Divers < 1 ~ "0.81-0.99 Diversity",
+                                    Rel_Divers >= 1 & Rel_Divers < 1.2 ~ "1-1.19 Diversity",
+                                    Rel_Divers >= 1.2 ~ "> 1.2 Diversity"),
+         Rel_Age_bin = case_when(Rel_Age_mo >= 1 & Rel_Age_mo < 12  ~ "< 1 Year",
+                                    Rel_Age_mo >= 12 & Rel_Age_mo < 60 ~ "1-5 Years",
+                                    Rel_Age_mo >= 60 & Rel_Age_mo < 120 ~ "5-10 Years",
+                                    Rel_Age_mo >= 120 & Rel_Age_mo < 240 ~ "10-20 Years",
+                                    Rel_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_Acct_Age_bin = case_when(Avg_Acct_Age_mo >= 1 & Avg_Acct_Age_mo < 12  ~ "< 1 Year",
+                                      Avg_Acct_Age_mo >= 12 & Avg_Acct_Age_mo < 60 ~ "1-5 Years",
+                                      Avg_Acct_Age_mo >= 60 & Avg_Acct_Age_mo < 120 ~ "5-10 Years",
+                                      Avg_Acct_Age_mo >= 120 & Avg_Acct_Age_mo < 240 ~ "10-20 Years",
+                                      Avg_Acct_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_DD_Amount = case_when(Avg_DD_Amount < 100 ~ "Less than $100",
+                                   Avg_DD_Amount >= 100 & Avg_DD_Amount < 500  ~ "$100-$499",
+                                   Avg_DD_Amount >= 500 & Avg_DD_Amount < 1200 ~ "$500-$1,199",
+                                   Avg_DD_Amount >= 1200 & Avg_DD_Amount < 1999 ~ "$1,200-$1,999",
+                                   Avg_DD_Amount >= 2000 & Avg_DD_Amount < 4999 ~ "$2,000-$4,999",
+                                   Avg_DD_Amount >= 5000 & Avg_DD_Amount < 9999 ~ "$5,000-$9,999",
+                                   Avg_DD_Amount >= 10000 & Avg_DD_Amount < 19999 ~ "$10,000-$19,999",
+                                   Avg_DD_Amount >= 40 ~ "> 20,000"),
+         Avg_Bal = case_when(Avg_Bal < 0 ~ "Negative Balance",
+                                   Avg_Bal >= 0 & Avg_Bal < 20000  ~ "$0-$19,999",
+                                   Avg_Bal >= 20000 & Avg_Bal < 30000 ~ "$20,0000-$29,9999",
+                                   Avg_Bal >= 30000 & Avg_Bal < 40000 ~ "$30,0000-$39,999",
+                                   Avg_Bal >= 40000 & Avg_Bal < 49999 ~ "$40,000-$49,999",
+                                   Avg_Bal >= 50000 & Avg_Bal < 99999 ~ "$50,000-$99,999",
+                                   Avg_Bal >= 100000 & Avg_Bal < 200000 ~ "$100,000-$199,999",
+                                   Avg_Bal >= 20000 ~ "> 200,000"),
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         Internal_CC = as.factor(Internal_CC), 
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         All_Loans = as.factor(All_Loans),
+         )%>%
+  dplyr::select(-Rel_ID, -Subs_taper, -Med_DD_Amount, -Med_Bal, -Subscription_Avg, -Subscription_Med, -Subscription_YJ, -Subscription_Log1, -YJ_Bal, -YJ_DD_Amount, -YJ_DD_Count, -Log1_DD_Count, -Swipes_YJ, -Swipes_Log1, -Swipes_Avg, -Swipes_Med, -Avg_Acct_Age_mo, -Rel_Age_mo, -Bal_taper, -DD_Amount_taper, -DD_Count_taper, -Swipes_taper, -All_Loans, -Internal_CC, -Avg_Acct_Age_bin, -Retail_RetailPlus, -Primary_Acct)%>%
+  mutate(across(where(is.character), factor),
+         across(where(is.numeric), factor))
+
+samp_pa2_trans <- as(samp_pa2_disc, "transactions")
+
+#summary(sample_pa3)
+samp_pa3_disc <- sample_pa3 %>%
+  mutate(Bal_taper = as.factor(Bal_taper),
+         DD_Amount_taper = as.factor(DD_Amount_taper),
+         DD_Count_taper = as.factor(DD_Count_taper), 
+         Swipes_taper = as.factor(Swipes_taper),
+         Retail_RetailPlus = as.factor(Retail_RetailPlus), 
+         Rel_Divers = as.factor(Rel_Divers),
+         Rel_Age_bin = case_when(Rel_Age_mo >= 1 & Rel_Age_mo < 12  ~ "< 1 Year",
+                                    Rel_Age_mo >= 12 & Rel_Age_mo < 60 ~ "1-5 Years",
+                                    Rel_Age_mo >= 60 & Rel_Age_mo < 120 ~ "5-10 Years",
+                                    Rel_Age_mo >= 120 & Rel_Age_mo < 240 ~ "10-20 Years",
+                                    Rel_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_Acct_Age_bin = case_when(Avg_Acct_Age_mo >= 1 & Avg_Acct_Age_mo < 12  ~ "< 1 Year",
+                                      Avg_Acct_Age_mo >= 12 & Avg_Acct_Age_mo < 60 ~ "1-5 Years",
+                                      Avg_Acct_Age_mo >= 60 & Avg_Acct_Age_mo < 120 ~ "5-10 Years",
+                                      Avg_Acct_Age_mo >= 120 & Avg_Acct_Age_mo < 240 ~ "10-20 Years",
+                                      Avg_Acct_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_DD_Amount = case_when(Avg_DD_Amount < 100 ~ "Less than $100",
+                                   Avg_DD_Amount >= 100 & Avg_DD_Amount < 500  ~ "$100-$499",
+                                   Avg_DD_Amount >= 500 & Avg_DD_Amount < 1200 ~ "$500-$1,199",
+                                   Avg_DD_Amount >= 1200 & Avg_DD_Amount < 1999 ~ "$1,200-$1,999",
+                                   Avg_DD_Amount >= 2000 & Avg_DD_Amount < 4999 ~ "$2,000-$4,999",
+                                   Avg_DD_Amount >= 5000 & Avg_DD_Amount < 9999 ~ "$5,000-$9,999",
+                                   Avg_DD_Amount >= 10000 & Avg_DD_Amount < 19999 ~ "$10,000-$19,999",
+                                   Avg_DD_Amount >= 40 ~ "> 20,000"),
+         Avg_Bal = case_when(Avg_Bal < 0 ~ "Negative Balance",
+                                   Avg_Bal >= 0 & Avg_Bal < 500  ~ "$0-$499",
+                                   Avg_Bal >= 500 & Avg_Bal < 1200 ~ "$500-$1,199",
+                                   Avg_Bal >= 1200 & Avg_Bal < 1999 ~ "$1,200-$1,999",
+                                   Avg_Bal >= 2000 & Avg_Bal < 4999 ~ "$2,000-$4,999",
+                                   Avg_Bal >= 5000 & Avg_Bal < 9999 ~ "$5,000-$9,999",
+                                   Avg_Bal >= 10000 & Avg_Bal < 19999 ~ "$10,000-$19,999",
+                                   Avg_Bal >= 20000 ~ "> 20,000"),
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         Internal_CC = as.factor(Internal_CC), 
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         All_Loans = as.factor(All_Loans),
+         )%>%
+  dplyr::select(-Rel_ID, -Subs_taper, -Med_DD_Amount, -Med_Bal, -Subscription_Avg, -Subscription_Med, -Subscription_YJ, -Subscription_Log1, -YJ_Bal, -YJ_DD_Amount, -YJ_DD_Count, -Log1_DD_Count, -Swipes_YJ, -Swipes_Log1, -Swipes_Avg, -Swipes_Med, -Avg_Acct_Age_mo, -Rel_Age_mo, -Bal_taper, -DD_Amount_taper, -DD_Count_taper, -Swipes_taper, -All_Loans, -Internal_CC, -Avg_Acct_Age_bin, -Retail_RetailPlus, -Primary_Acct)%>%
+  mutate(across(where(is.character), factor),
+         across(where(is.numeric), factor))
+
+samp_pa3_trans <- as(samp_pa3_disc, "transactions")
+
+#summary(sample_pa4)
+samp_pa4_disc <- sample_pa4 %>%
+  mutate(Bal_taper = as.factor(Bal_taper),
+         DD_Amount_taper = as.factor(DD_Amount_taper),
+         DD_Count_taper = as.factor(DD_Count_taper), 
+         Swipes_taper = as.factor(Swipes_taper),
+         Retail_RetailPlus = as.factor(Retail_RetailPlus), 
+         Rel_Divers = as.factor(Rel_Divers),
+         Rel_Age_bin = case_when(Rel_Age_mo >= 1 & Rel_Age_mo < 12  ~ "< 1 Year",
+                                    Rel_Age_mo >= 12 & Rel_Age_mo < 60 ~ "1-5 Years",
+                                    Rel_Age_mo >= 60 & Rel_Age_mo < 120 ~ "5-10 Years",
+                                    Rel_Age_mo >= 120 & Rel_Age_mo < 240 ~ "10-20 Years",
+                                    Rel_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_Acct_Age_bin = case_when(Avg_Acct_Age_mo >= 1 & Avg_Acct_Age_mo < 12  ~ "< 1 Year",
+                                      Avg_Acct_Age_mo >= 12 & Avg_Acct_Age_mo < 60 ~ "1-5 Years",
+                                      Avg_Acct_Age_mo >= 60 & Avg_Acct_Age_mo < 120 ~ "5-10 Years",
+                                      Avg_Acct_Age_mo >= 120 & Avg_Acct_Age_mo < 240 ~ "10-20 Years",
+                                      Avg_Acct_Age_mo >= 40 ~ "> 20 Years"),
+         Avg_DD_Amount = case_when(Avg_DD_Amount < 100 ~ "Less than $100",
+                                   Avg_DD_Amount >= 100 & Avg_DD_Amount < 500  ~ "$100-$499",
+                                   Avg_DD_Amount >= 500 & Avg_DD_Amount < 1200 ~ "$500-$1,199",
+                                   Avg_DD_Amount >= 1200 & Avg_DD_Amount < 1999 ~ "$1,200-$1,999",
+                                   Avg_DD_Amount >= 2000 & Avg_DD_Amount < 4999 ~ "$2,000-$4,999",
+                                   Avg_DD_Amount >= 5000 & Avg_DD_Amount < 9999 ~ "$5,000-$9,999",
+                                   Avg_DD_Amount >= 10000 & Avg_DD_Amount < 19999 ~ "$10,000-$19,999",
+                                   Avg_DD_Amount >= 40 ~ "> 20,000"),
+         Avg_Bal = case_when(Avg_Bal < 0 ~ "Negative Balance",
+                                   Avg_Bal >= 0 & Avg_Bal < 500  ~ "$0-$499",
+                                   Avg_Bal >= 500 & Avg_Bal < 1200 ~ "$500-$1,199",
+                                   Avg_Bal >= 1200 & Avg_Bal < 1999 ~ "$1,200-$1,999",
+                                   Avg_Bal >= 2000 & Avg_Bal < 4999 ~ "$2,000-$4,999",
+                                   Avg_Bal >= 5000 & Avg_Bal < 9999 ~ "$5,000-$9,999",
+                                   Avg_Bal >= 10000 & Avg_Bal < 19999 ~ "$10,000-$19,999",
+                                   Avg_Bal >= 20000 ~ "> 20,000"),
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         Internal_CC = as.factor(Internal_CC), 
+         Sum_DD_Count = as.factor(Sum_DD_Count),
+         All_Loans = as.factor(All_Loans),
+         )%>%
+  dplyr::select(-Rel_ID, -Subs_taper, -Med_DD_Amount, -Med_Bal, -Subscription_Avg, -Subscription_Med, -Subscription_YJ, -Subscription_Log1, -YJ_Bal, -YJ_DD_Amount, -YJ_DD_Count, -Log1_DD_Count, -Swipes_YJ, -Swipes_Log1, -Swipes_Avg, -Swipes_Med, -Avg_Acct_Age_mo, -Rel_Age_mo, -Bal_taper, -DD_Amount_taper, -DD_Count_taper, -Swipes_taper, -All_Loans, -Internal_CC, -Avg_Acct_Age_bin, -Retail_RetailPlus, -Primary_Acct)%>%
+  mutate(across(where(is.character), factor),
+         across(where(is.numeric), factor))
+
+samp_pa4_trans <- as(samp_pa4_disc, "transactions")
+```
+
+
+```{r echo =FALSE}
+#Associations for Primary Acct 1
+##Set support levels at 3-5%, confidence == 70%
+pa1_rules_c7 = apriori(samp_pa1_trans, parameter = list(support = 0.03, confidence = 0.7)) #Not finding many associations at 3%
+
+summary(pa1_rules_c7)
+
+pa1_subRules = head(pa1_rules_c7, n= 25, by = c("support","lift"))
+
+inspect(pa1_rules_c7)
+#There are no association rules applied to Primary Account 1 without breaking out Class
+
+pa1_rhs = attr(pa1_rules_c7, "rhs")
+
+pa1_churn_rhs_rules <- subset(pa1_rules_c7, rhs %in% "Class=1")
+pa1_subrules_churn <- head(pa1_churn_rhs_rules, n = 25, by = c("lift", "support"))
+inspect(pa1_subrules_churn)
+
+pa1_ret_rhs_rules <- subset(pa1_rules_c7, rhs %in% "Class=0")
+pa1_subrules_ret <- head(pa1_ret_rhs_rules, n = 10, by = c("lift"))
+inspect(pa1_subrules_ret)
+
+```
+
+```{r echo =FALSE}
+#Associations for Primary Acct 2
+##Set support levels at 8%=because the sample size is SOOO small, confidence == 70%
+pa2_rules_c7 = apriori(samp_pa2_trans, parameter = list(support = 0.08, confidence = 0.7))
+
+summary(pa2_rules_c7)
+
+pa2_subRules = head(pa2_rules_c7, n= 10, by = "lift")
+
+#inspect(pa2_rules_c7) AI_Help on when results in inspect() 
+#There are no association rules applied to Primary Account 1 without breaking out Class
+
+pa2_rhs = attr(pa2_rules_c7, "rhs")
+
+pa2_churn_rhs_rules <- subset(pa2_rules_c7, rhs %in% "Class=1")
+pa2_subrules_churn <- head(pa2_churn_rhs_rules, n = 25, by = c("lift"))
+inspect(pa2_subrules_churn)
+
+pa2_ret_rhs_rules <- subset(pa2_rules_c7, rhs %in% "Class=0")
+pa2_subrules_ret <- head(pa2_ret_rhs_rules, n = 10, by = c("lift"))
+inspect(pa2_subrules_ret)
+
+```
+
+```{r echo =FALSE}
+#Associations for Primary Acct 3
+##Set support levels at 8%=because the sample size is SOOO small, confidence == 70%
+pa3_rules_c7 = apriori(samp_pa3_trans, parameter = list(support = 0.03, confidence = 0.7))
+
+#summary(pa3_rules_c7)
+
+pa3_subRules = head(pa3_rules_c7, n= 10, by = "lift")
+
+#inspect(pa3_rules_c7)
+#There are no association rules applied to Primary Account 1 without breaking out Class
+
+pa3_rhs = attr(pa3_rules_c7, "rhs")
+
+pa3_churn_rhs_rules <- subset(pa3_rules_c7, rhs %in% "Class=1")
+pa3_subrules_churn <- head(pa3_churn_rhs_rules, n = 25, by = c("lift"))
+inspect(pa3_subrules_churn)
+
+# pa3_ret_rhs_rules <- subset(pa3_rules_c7, rhs %in% "Class=0")
+# pa3_subrules_ret <- head(pa3_ret_rhs_rules, n = 10, by = c("lift"))
+# inspect(pa3_subrules_ret)
+
+```
+
+```{r echo =FALSE}
+#Associations for Primary Acct 4
+##Set support levels at 3% support, confidence == 70%
+pa4_rules_c7 = apriori(samp_pa4_trans, parameter = list(support = 0.03, confidence = 0.7))
+
+#summary(pa4_rules_c7)
+
+pa4_subRules = head(pa4_rules_c7, n= 10, by = "lift")
+
+#inspect(pa4_rules_c7)
+#There are no association rules applied to Primary Account 1 without breaking out Class
+
+pa4_rhs = attr(pa4_rules_c7, "rhs")
+
+pa4_churn_rhs_rules <- subset(pa4_rules_c7, rhs %in% "Class=1")
+pa4_subrules_churn <- head(pa4_churn_rhs_rules, n = 25, by = c("lift"))
+inspect(pa4_subrules_churn)
+
+# pa4_ret_rhs_rules <- subset(pa4_rules_c7, rhs %in% "Class=0")
+# pa4_subrules_ret <- head(pa4_ret_rhs_rules, n = 10, by = c("lift"))
+# inspect(pa3_subrules_ret)
+
+```
+
+```{r echo=FALSE}
+samp07_rhs = attr(sample07_rules_c9, "rhs")
+
+churn_rhs_rules <- subset(sample07_rules_c9, rhs %in% "Class=1")
+subrules_churn <- head(churn_rhs_rules, n = 10, by = c("lift", "support"))
+inspect(subrules_churn)
+
+ret_rhs_rules <- subset(sample07_rules_c9, rhs %in% "Class=0")
+subrules_ret <- head(ret_rhs_rules, n = 10, by = c("lift", "support"))
+inspect(subrules_ret)
+
+#Association Rule findings Table
+churn_rule_findings <- data.frame(Antecedent =c("Avg_DD_Amount=$1,200-$1,999
+                                                Sum_DD_Count=2
+                                                Rel_Age_bin=1-5 Years",
+                                                "Primary_Acct=4
+                                                Swipes_Avg_Bin=11-20
+                                                Rel_Age_bin=< 1 Year", 
+                                                "Rel_Divers=0
+                                                Avg_Bal=$0-$499
+                                                Sum_DD_Count=1
+                                                Swipes_Avg_Bin=0",
+                                                "Rel_Divers=0
+                                                Sum_DD_Count=2
+                                                Swipes_Avg_Bin=0
+                                                Rel_Age_bin=10-20 Years",
+                                                "Rel_Divers=0,
+                                                Sum_DD_Count=2,
+                                                Swipes_Avg_Bin=0,
+                                                Rel_Age_bin=10-20 Years"),
+                                        Consequent =c("Class = 1",
+                                                      "Class = 1","Class = 1",
+                                                      "Class = 1","Class = 1"),
+                                        Count =c(18,20,18,18,23),
+                                        Support =c(0.0105,0.0117,0.0105,0.0105,0.0134),
+                                        Confidence =c(1.00, 0.95, 0.95, 0.95, 0.92),
+                                        Lift =c(2.00,1.90,1.89,1.89,1.84))
+churn_rule_findings %>%
+  flextable()
+```
+
+```{r echo=FALSE}
+#Assessing Retained class 
+ret_class_disc_pa1 <- ret_class_disc %>%
+  filter(Primary_Acct == "1")%>%
+  dplyr::select(-Avg_Acct_Age_bin, -Primary_Acct)
+ret_class_disc_pa2 <- ret_class_disc %>%
+  filter(Primary_Acct == "2")%>%
+  dplyr::select(-Avg_Acct_Age_bin, -Primary_Acct)
+ret_class_disc_pa3 <- ret_class_disc %>%
+  filter(Primary_Acct == "3")%>%
+  dplyr::select(-Avg_Acct_Age_bin, -Primary_Acct)
+ret_class_disc_pa4 <- ret_class_disc %>%
+  filter(Primary_Acct == "4")%>%
+  dplyr::select(-Avg_Acct_Age_bin, -Primary_Acct)
+
+ret_S01_C08 = apriori(ret_class_disc, parameter = list(support = 0.1, confidence = 0.8))
+ret_S005_C08 = apriori(ret_class_disc, parameter = list(support = 0.05, confidence = 0.8))
+ret_S01_C08pa1 = apriori(ret_class_disc_pa1, parameter = list(support = 0.02, confidence = 0.7))
+ret_S01_C08_pa2 = apriori(ret_class_disc_pa2, parameter = list(support = 0.02, confidence = 0.7))
+ret_S01_C08_pa3 = apriori(ret_class_disc_pa3, parameter = list(support = 0.02, confidence = 0.7))
+ret_S01_C08_pa4 = apriori(ret_class_disc_pa4, parameter = list(support = 0.02, confidence = 0.7))
+
+subrules_ret_pa1 <- head(ret_S01_C08pa1, n = 25, by = c("lift"))
+inspect(subrules_ret_pa1)
+subrules_ret_pa2 <- head(ret_S01_C08_pa2, n = 25, by = c("lift"))
+inspect(subrules_ret_pa2)
+subrules_ret_pa3 <- head(ret_S01_C08_pa3, n = 25, by = c("lift"))
+inspect(subrules_ret_pa3)
+subrules_ret_pa4 <- head(ret_S01_C08_pa4, n = 25, by = c("lift"))
+inspect(subrules_ret_pa4)
+ret_subRules_pa1 = head(ret_S01_C08, n= 30, by = c("lift","support"))
+inspect(ret_subRules)
+
+nrow(ret_class_disc_pa1)
+nrow(ret_class_disc_pa2)
+nrow(ret_class_disc_pa3)
+nrow(ret_class_disc_pa4)
+table(ret_class_disc$Primary_Acct)
+str(ret_class_disc$Primary_Acct)
+unique(ret_class_disc$Primary_Acct)
+
+length(ret_S01_C08pa1)
+length(ret_S01_C08_pa2)
+length(ret_S01_C08_pa3)
+length(ret_S01_C08_pa4)
+```
+
+```{r echo =FALSE}
+n_distinct(eda_df$Rel_ID)
+eda_df_pa1 <- eda_df %>%
+  filter(Primary_Acct == 1)
+n_distinct(eda_df_pa1$Rel_ID)# 14772/51035 == 33.5% of dataset
+eda_df_pa2 <- eda_df %>%
+  filter(Primary_Acct == 2)
+n_distinct(eda_df_pa2$Rel_ID) #1318/51035 == 1.1% of dataset 
+eda_df_pa3 <- eda_df %>%
+  filter(Primary_Acct == 3)
+n_distinct(eda_df_pa3$Rel_ID) #8331/51035 == 19.4% of dataset
+eda_df_pa4 <- eda_df %>%
+  filter(Primary_Acct == 4)
+n_distinct(eda_df_pa4$Rel_ID) #26614/51035 == 46% of dataset 
+
+```
+
+```{r}
+churn_rules_c9 = apriori(churn_class_disc_trans, parameter = list(support = 0.2, confidence = 0.9))
+ret_rules_c9 = apriori(ret_class_disc_trans, parameter = list(support = 0.2, confidence = 0.9))
+
+summary(churn_rules_c9)
+summary(ret_rules_c9)
+
+ret_subRules = head(churn_rules_c9, n= 10, by = "lift")
+churn_subRules = head(ret_rules_c9, n= 10, by = "lift")
+
+inspect(ret_subRules)
+inspect(churn_subRules)
+
+sample07_rules_c9 = apriori(sample07_trans, parameter = list(support = 0.01, confidence = 0.8))
+summary(sample07_rules_c9)
+
+```
+
+
+```{r echo=FALSE}
+samp07_rhs = attr(sample07_rules_c9, "rhs")
+
+churn_rhs_rules <- subset(sample07_rules_c9, rhs %in% "Class=1")
+subrules_churn <- head(churn_rhs_rules, n = 10, by = c("lift", "support"))
+inspect(subrules_churn)
+
+ret_rhs_rules <- subset(sample07_rules_c9, rhs %in% "Class=0")
+subrules_ret <- head(ret_rhs_rules, n = 10, by = c("lift", "support"))
+inspect(subrules_ret)
+
+# #Association Rule findings Table
+churn_rule_findings <- data.frame(Antecedent =c("Avg_DD_Amount=$1,200-$1,999
+                                                Sum_DD_Count=2
+                                                Rel_Age_bin=1-5 Years",
+                                                "Primary_Acct=4
+                                                Swipes_Avg_Bin=11-20
+                                                Rel_Age_bin=< 1 Year",
+                                                "Rel_Divers=0
+                                                Avg_Bal=$0-$499
+                                                Sum_DD_Count=1
+                                                Swipes_Avg_Bin=0",
+                                                "Rel_Divers=0
+                                                Sum_DD_Count=2
+                                                Swipes_Avg_Bin=0
+                                                Rel_Age_bin=10-20 Years",
+                                                "Rel_Divers=0,
+                                                Sum_DD_Count=2,
+                                                Swipes_Avg_Bin=0,
+                                                Rel_Age_bin=10-20 Years",
+                                                "Rel_Divers=0,
+                                                Swipes_Avg_Bin=11-12,
+                                                Rel_Age_bin= <1 Year",
+                                                "Rel_Divers=0,
+                                                Avg_DD_Amount=$1,200-$1,999,
+                                                Avg_Bal=$0-$499,
+                                                Sum_DD_Count=1",
+                                                "Primary_Acct=4,
+                                                Rel_Divers=0,
+                                                Avg_DD_Amount=$2,000-$4,999,
+                                                Swipes_Avg_Bin=0,
+                                                Rel_Age_bin=10-20 Years",
+                                                "Primary_Acct=4,
+                                                Rel_Divers=0,
+                                                Avg_Bal=$0-499,
+                                                Sum_DD_Count=1",
+                                                "Primary_Acct=4,
+                                                Sum_DD_Count=1,
+                                                Rel_Age_bin= < 1 Year"),
+                                        Consequent =c("Class = 1","Class = 1","Class = 1",
+                                                      "Class = 1","Class = 1","Class = 1",
+                                                      "Class = 1","Class = 1","Class = 1",
+                                                      "Class = 1"),
+                                        Count =c(18,20,18,18,23,21,18,18,44,25),
+                                        Lift =c(2.00,1.90,1.89,1.89,1.84,1.83,1.80,1.80,1.80,1.79))
+churn_rule_findings %>%
+  flextable()
+```

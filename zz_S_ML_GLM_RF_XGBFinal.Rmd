@@ -1,0 +1,635 @@
+---
+title: 'Supervised ML: GLM, RF, XGB'
+author: "Danae Fuller"
+date: "2026-12-09"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r library block, echo=FALSE}
+library(corrplot)
+library(naniar)
+library(dplyr)
+library(ggplot2)
+library(gridExtra)
+library(caret)
+library(glmnet)
+library(GGally)
+library(tidyr)
+library(VIM)
+library(xgboost)
+library(flextable)
+library(forcats)
+library(readr)
+library(lubridate)
+library(zoo)
+library(car)
+library(scales)
+library(bestNormalize)
+library(arules)
+library(arulesViz)
+library(pROC)
+library(PRROC)
+library(randomForest)
+library(PRROC)
+
+```
+
+#####Supervised Learning
+```{r echo=FALSE}
+########### Initial Modeling #############
+#splitting into training and test sets
+reduced_df1 <- reduced_df
+reduced_df <- reduced_df %>%
+  mutate(Class = as.factor(Class))
+reduced_df_rf <- reduced_df %>%
+  dplyr::select(-Rel_ID)
+set.seed(1313)
+
+trainIndex <- createDataPartition(reduced_df$Class, p = 0.8, list = FALSE, times = 1) #this partition makes an even balance in both train and test sets for class
+
+train_set <- reduced_df[trainIndex, ] #captures 80% for train
+test_set <- reduced_df[-trainIndex, ] #captures 20% for test
+
+train_xgb <- reduced_df1[trainIndex,]
+test_xgb <- reduced_df1[-trainIndex,]
+
+set.seed(1313)
+trainIndex_rf <- createDataPartition(reduced_df_rf$Class, p = 0.8, list = FALSE, times= 1)
+train_set_rf <- reduced_df_rf[trainIndex_rf, ]
+test_set_rf <- reduced_df_rf[-trainIndex_rf, ]
+
+train_set_rf$Class <- factor(train_set_rf$Class,
+                          levels = c(0,1),
+                          labels = c("Retained", "Churned"))
+test_set_rf$Class <- factor(test_set_rf$Class,
+                          levels = c(0,1),
+                          labels = c("Retained", "Churned"))
+#table(train_set$Class) #1.7% minority class
+#table(test_set$Class) #1.6% minority class
+
+#AI_Help I keep getting an error when running my glm in caret.The error is Error: At least one of the class levels is not a valid R variable name; This will cause errors when class probabilities are generated because the variables names will be converted to X0, X1. Why is this happening? 
+
+
+train_set$Class <- factor(train_set$Class,
+                          levels = c(0,1),
+                          labels = c("Retained", "Churned"))
+
+test_set$Class <- factor(test_set$Class,
+                          levels = c(0,1),
+                          labels = c("Retained", "Churned"))
+
+reduced_df1$Class <- factor(reduced_df1$Class,
+                           levels = c(0,1),
+                           labels = c("Retained", "Churned"))
+
+```
+
+# Logistic Regression Modeling
+```{r, fig.width=5, echo =FALSE}
+##Baseline logistic regression
+ctrl_glm <- trainControl(method = "cv", number = 10, classProbs = TRUE, summaryFunction = twoClassSummary) # five-fold cross-validation
+#AI_Help: Why isn't my ctrl_glm working with these x-validation parameters?
+ModelB_glm <- train(
+  Class ~.,
+  data = train_set,
+  method = "glm",
+  family= binomial(),
+  metric = "ROC",
+  trControl = ctrl_glm
+)
+
+summary(ModelB_glm$finalModel)
+
+glm_probs <- predict(ModelB_glm,
+                     newdata = test_set,
+                     type = "prob")
+
+roc_glm <- roc(response = test_set$Class,
+               predictor = glm_probs$Churned)
+auc(roc_glm)
+
+plot(roc_glm, col = "blue", lwd = 3, main = "GLM: All Pred ROC-Curve")
+abline(a = 0, b = 1, lty = 1, col = "lightblue")
+
+glm_probs <- glm_probs$Churned #captures the case we're interested in predicting 0.0030018 0.0070018 0.0141635 0.0166398
+threshold1 <- 0.5
+threshold3q <- 0.0166
+thresholdmed <- 0.007
+threshold1q <- 0.003 #starting point to test predictions
+thresholdavg <- 0.0141635
+
+pred_churn1 <- ifelse(glm_probs >= threshold1, "Churned", "Retained")
+pred_churn1 <- factor(pred_churn1, 
+                     levels = levels(test_set$Class))
+pred_churn3q <- ifelse(glm_probs >= threshold3q, "Churned", "Retained")
+pred_churn3q <- factor(pred_churn3q, 
+                     levels = levels(test_set$Class))
+pred_churnmed <- ifelse(glm_probs >= thresholdmed, "Churned", "Retained")
+pred_churnmed <- factor(pred_churnmed, 
+                     levels = levels(test_set$Class))
+pred_churn1q <- ifelse(glm_probs >= threshold1q, "Churned", "Retained")
+pred_churn1q <- factor(pred_churn1q, 
+                     levels = levels(test_set$Class))
+
+pred_churnavg <- ifelse(glm_probs >= thresholdavg, "Churned", "Retained")
+pred_churnavg <- factor(pred_churnavg, 
+                     levels = levels(test_set$Class))
+
+glm_cmB <- confusionMatrix(pred_churn1,
+                          test_set$Class,
+                          positive = "Churned")
+glm_cm3q <- confusionMatrix(pred_churn3q,
+                          test_set$Class,
+                          positive = "Churned")
+glm_cmqmedian <- confusionMatrix(pred_churnmed,
+                          test_set$Class,
+                          positive = "Churned")
+glm_cm1q <- confusionMatrix(pred_churn1q,
+                          test_set$Class,
+                          positive = "Churned")
+glm_cmavg <- confusionMatrix(pred_churnavg,
+                          test_set$Class,
+                          positive = "Churned")
+
+
+glm_cmB
+glm_default_table <- data.frame(Model =c("GLM Default",
+                                              "GLM Model 1", 
+                                                "GLM Model 2",
+                                                "GLM Model 3",
+                                                "GLM Model 4"),
+                                        Threshold =c(0.5,0.003,0.007,0.0142,0.0166),
+                                        Recall =c(0.000,0.983,0.891,0.723,0.656),
+                                        Precision =c(1.000,0.253,0.505,0.715,0.755),
+                                        `Bal Accuracy` =c(0.500,0.618,0.698,0.719,0.705))
+glm_default_table %>%
+  flextable()
+
+
+glm_cmB$byClas[5]#Precision #absolutely terrible 0 recall
+glm_cmB$byClass[6]#Recall
+glm_cmB$byClass[7]#F1
+glm_cmB$overall[1]#Accuracy
+
+glm_cmB
+
+glm_cmB$table
+
+glm_cm1q # Recall: Recall: 0.966, precision 0.318
+
+glm_cmqmedian$table # Recall: 0.89, precision: 0.50 *** best option to produce a reasonable amount of precision and best recall (without insanely low precision)
+
+glm_cmavg # Recall: 0.723, precision: 0.715 *** most balanced, but does not favor type 1 errors like I need it to
+
+glm_cm3q # Recall: 0.655, precision: 0.755
+
+summary(glm_probs)
+#hist(glm_probs)
+
+```
+```{r}
+#PR-AUC added in after AUC was not as helpful
+glm_probs <- predict(ModelB_glm,
+                     newdata = test_set,
+                     type = "prob")
+
+pr_glm <- pr.curve(
+  scores.class0 = glm_probs$Churned[test_set$Class == "Churned"],
+  scores.class1 = glm_probs$Churned[test_set$Class == "Retained"],
+  curve = TRUE
+)
+
+pr_glm$auc.integral
+```
+
+
+```{r, fig.width=5, echo =FALSE}
+##Reduced Models logistic regression
+ctrl_glm <- trainControl(method = "cv", number = 5, classProbs = TRUE, summaryFunction = twoClassSummary) # five-fold cross validation
+
+Modeltaper_glm <- train(
+  Class ~Bal_taper+DD_Amount_taper+Swipes_taper,
+  data = train_set,
+  method = "glm",
+  family= binomial(),
+  metric = "ROC",
+  trControl = ctrl_glm
+)
+
+glm_taper_probs <- predict(Modeltaper_glm,
+                     newdata = test_set,
+                     type = "prob")
+
+roc_taper_glm <- roc(response = test_set$Class,
+               predictor = glm_taper_probs$Churned)
+auc(roc_taper_glm)
+
+plot(roc_taper_glm, col = "purple4", lwd = 3, main = "GLM: Taper Factors ROC-Curve")
+abline(a = 0, b = 1, lty = 1, col = "purple1")
+
+Model_MostCorr_glm <- train(
+  Class ~Rel_Divers+Swipes_Log1+DD_Amount_taper,
+  data = train_set,
+  method = "glm",
+  family= binomial(),
+  metric = "ROC",
+  trControl = ctrl_glm
+)
+
+glm_corr_probs <- predict(Model_MostCorr_glm,
+                     newdata = test_set,
+                     type = "prob")
+
+roc_corr_glm <- roc(response = test_set$Class,
+               predictor = glm_corr_probs$Churned)
+auc(roc_corr_glm)
+
+plot(roc_corr_glm, col = "pink4", lwd = 3, main = "GLM: High Correlation ROC-Curve")
+abline(a = 0, b = 1, lty = 1, col = "pink3")
+
+```
+
+```{r}
+#F2 Score
+precision_glmmedian <- glm_cmqmedian$byClass["Pos Pred Value"]
+recall_glm_median <- glm_cmqmedian$byClass["Sensitivity"]
+precision_glmavg <- glm_cmavg$byClass["Pos Pred Value"]
+recall_glmavg <- glm_cmavg$byClass["Sensitivity"]
+
+#AI_Help: Calculating the F2 score
+glmmedian_f2 <- (5 * precision_glmmedian * recall_glm_median) /
+((4 * precision_glmmedian) + recall_glm_median)
+glmmedian_f2
+
+```
+
+# Random Forest Modeling
+```{r}
+#Modeling for RF
+set.seed(1414)
+ctrl_rf = trainControl(method='cv', number=10, classProbs = TRUE,summaryFunction = twoClassSummary)
+
+ModelB_rf = train(Class~.,
+                        data = train_set_rf,
+                        method = "rf",
+                        tuneGrid = expand.grid(mtry = 2),
+                        trControl = ctrl_rf,
+                        ntree = 100)
+
+rfB_probs <- predict(ModelB_rf,
+                     newdata = test_set_rf,
+                     type = "prob")
+
+rfB_probs <- rfB_probs$Churned #captures the case we're interested in predicting
+thresholdB <- 0.5
+pred_churnBrf <- ifelse(rfB_probs >= thresholdB, "Churned", "Retained")
+pred_churnBrf <- factor(pred_churnBrf, 
+                     levels = levels(test_set_rf$Class))
+rf_cmB <- confusionMatrix(pred_churnBrf,
+                          test_set_rf$Class,
+                          positive = "Churned")
+rf_cmB #does better than glm, not good at all sensitivity, test parameters and addntl thresholds
+
+Model1_rf = train(Class~.,
+                        data = train_set_rf,
+                        method = "rf",
+                        tuneGrid = expand.grid(mtry = 2:4),#should be 3 or 4, because I have 11 predictor variables
+                        trControl = ctrl_rf,
+                        ntree = 100)
+
+Model1_rf$bestTune
+Model1_rf$results
+Model1_rf$finalModel
+
+rf1_probs <- predict(Model1_rf,
+                     newdata = test_set_rf,
+                     type = "prob")
+summary(rf1_probs)
+
+roc_rf1 <- roc(response = test_set_rf$Class,
+               predictor = rf1_probs$Churned)
+plot(roc_glm, col = "blue", lwd = 3, main = "Random Forest: All Pred ROC-Curve")
+auc(roc_rf1)
+
+auc(roc_rf1)
+rf1_probs <- rf1_probs$Churned #captures the case we're interested in predicting
+thresholdB <- 0.5
+thresholdrf_avg <- 0.01514
+thresholdrf_q3 <- 0.010
+
+pred_churnBrf <- ifelse(rfB_probs >= thresholdB, "Churned", "Retained")
+pred_churnBrf <- factor(pred_churnBrf, 
+                     levels = levels(test_set$Class))
+rf_cmB <- confusionMatrix(pred_churnBrf,
+                          test_set_rf$Class,
+                          positive = "Churned")
+rf_cmB
+
+pred_churn1rf <- ifelse(rf1_probs >= thresholdrf_avg, "Churned", "Retained")
+pred_churn1rf <- factor(pred_churn1rf, 
+                     levels = levels(test_set$Class))
+rf_cm_avg <- confusionMatrix(pred_churnBrf,
+                          test_set_rf$Class,
+                          positive = "Churned")
+rf_cm_avg
+
+pred_churn1rf <- ifelse(rfB_probs >= thresholdrf_q3, "Churned", "Retained")
+pred_churn1rf <- factor(pred_churn1rf, 
+                     levels = levels(test_set$Class))
+rf_cm_q3 <- confusionMatrix(pred_churn1rf,
+                          test_set_rf$Class,
+                          positive = "Churned")
+rf_cm_q3
+
+rf_table <- data.frame(Model =c("RF Default",
+                                         "RF Model 1", 
+                                         "RF Model 2"),
+                                        Threshold =c(0.5,0.0151,0.010),
+                                        Recall =c(0.042, 0.042,0.849),
+                                        Precision =c(1.000,1.000, 0.715),
+                                        `Bal Accuracy` =c(0.521,0.521,0.782))
+rf_table %>%
+  flextable()
+
+0.01514
+thresholdrf_q3 <- 0.010
+
+Model1_varImp <- varImp(Model1_rf)      
+varImpPlot(Model1_rf$finalModel)
+
+#AI_Help: What is a more attractive way to display Variable importance than the VarImpPlot? How would I pull VarImp out to use in ggplot2?
+model1_imp <- Model1_varImp$importance %>%
+  tibble::rownames_to_column("Variables")%>%
+  arrange(desc(Overall))
+
+ggplot(model1_imp, aes(x = Overall, y = reorder(Variables, Overall))) + 
+  geom_col(fill = "navy") +
+  labs(title = "Variable Impact in Modeling", x = "Overall Importance", y= "Variables")+
+  annotate("rect", xmin = 0, xmax = 100 , ymin = 7.4, ymax = 11.6, alpha = 0.2, fill = "skyblue")+
+  theme_minimal()
+``` 
+
+
+```{r}
+rf1_probs <- predict(Model1_rf,
+                     newdata = test_set_rf,
+                     type = "prob")
+
+pr_xgb1 <- pr.curve(
+  scores.class0 = rf1_probs$Churned[test_set$Class == "Churned"],
+  scores.class1 = rf1_probs$Churned[test_set$Class == "Retained"],
+  curve = TRUE
+)
+
+pr_xgb1$auc.integral
+```
+
+```{r}
+#F2 Score
+precision_rf3q <- rf_cm_q3$byClass["Pos Pred Value"]
+recall_rf3q <- rf_cm_q3$byClass["Sensitivity"]
+
+rf3q_f2 <- (5 * precision_rf3q * recall_rf3q) /
+((4 * precision_rf3q) + recall_rf3q)
+rf3q_f2
+```
+
+
+# XGBoost Modeling
+```{r echo =FALSE}
+set.seed(1414)
+ctrl_xgb = trainControl(method='cv', number=10, classProbs = TRUE,summaryFunction = twoClassSummary)
+#I used an article from medium regarding hyper-parameters for xgboost modeling
+#Baseline XGBoost Model
+str(reduced_df1$Class)
+ModelB_xgb <- train(Class~.,
+                    data = train_set,
+                    method= 'xgbTree',
+                    tuneGrid = expand.grid(nrounds = 100,
+                                           max_depth = 3,
+                                           eta = 0.3,
+                                           gamma = 1, 
+                                           colsample_bytree = 0.5,
+                                           min_child_weight = 1,
+                                           subsample = 0.6),
+                      verbosity = 1,
+                      trControl = ctrl_xgb,
+                      metric = "ROC")
+summary(ModelB_xgb$finalModel)
+
+xgbB_probs <- predict(ModelB_xgb,
+                     newdata = test_set,
+                     type = "prob")
+
+xgbB_probs <- xgbB_probs$Churned #captures the case we're interested in predicting
+thresholdB <- 0.5
+threshold1q <- 0.003 #starting point to test predictions
+
+
+pred_churnBxgb <- ifelse(xgbB_probs >= thresholdB, "Churned", "Retained")
+pred_churnBxgb <- factor(pred_churnBxgb, 
+                     levels = levels(test_set$Class))
+xgb_cmB <- confusionMatrix(pred_churnBxgb,
+                          test_set$Class,
+                          positive = "Churned")
+xgb_cmB$table
+
+Model_xgb1 <-train(Class~.,
+                    data = train_set_rf, #same data for rf as xgb, which is why train/test_set_rf is fine here
+                    method= 'xgbTree',
+                    tuneGrid = expand.grid(nrounds = seq(50,200, by = 50),
+                                           max_depth= seq(3,5, by = 1),
+                                           eta= seq(.3,.5, by = 0.1),
+                                           gamma =1,
+                                           colsample_bytree=0.6,
+                                           min_child_weight =1,
+                                           subsample = seq(0.6,0.8, by = 0.1)),
+                      verbosity = 0,
+                      trControl = ctrl_xgb,
+                      metric = "ROC")
+Model_xgb1$results
+Model_xgb1$bestTune
+Model_xgb1$trainingData
+
+xgb1_probs <- predict(Model_xgb1,
+                     newdata = test_set_rf,
+                     type = "prob")
+
+summary(xgb1_probs) #assessed thresholds based on summary statistics
+xgb_threshold1q = 0.0007
+xgb_thresholdmed = 0.0028
+xgb_thresholdavg = 0.0145437
+xgb_threshold3q = 0.0099969
+
+xgb1_probs <- xgb1_probs$Churned #captures the case we're interested in predicting
+pred_churn1xgb <- ifelse(xgb1_probs >= thresholdB, "Churned", "Retained")
+pred_churn1xgb <- factor(pred_churn1xgb, 
+                     levels = levels(test_set$Class))
+xgb_cm1 <- confusionMatrix(pred_churn1xgb,
+                          test_set_rf$Class,
+                          positive = "Churned")
+xgb_cm1
+
+xgb1_probs <- predict(Model_xgb1,
+                     newdata = test_set_rf,
+                     type = "prob")
+xgb1_probs <- xgb1_probs$Churned #captures the case we're interested in predicting
+pred_churn1xgb <- ifelse(xgb1_probs >= xgb_threshold1q, "Churned", "Retained")
+pred_churn1xgb <- factor(pred_churn1xgb, 
+                     levels = levels(test_set$Class))
+xgb_cm1 <- confusionMatrix(pred_churn1xgb,
+                          test_set_rf$Class,
+                          positive = "Churned")
+xgb_cm1
+
+xgb1_probs <- predict(Model_xgb1,
+                     newdata = test_set_rf,
+                     type = "prob")
+xgb1_probs <- xgb1_probs$Churned #captures the case we're interested in predicting
+pred_churn1xgb <- ifelse(xgb1_probs >= xgb_thresholdmed, "Churned", "Retained")
+pred_churn1xgb <- factor(pred_churn1xgb, 
+                     levels = levels(test_set$Class))
+xgb_cm1 <- confusionMatrix(pred_churn1xgb,
+                          test_set$Class,
+                          positive = "Churned")
+xgb_cm1
+
+
+xgb1_probs <- predict(Model_xgb1,
+                     newdata = test_set_rf,
+                     type = "prob")
+xgb1_probs <- xgb1_probs$Churned #captures the case we're interested in predicting
+pred_churn1xgb <- ifelse(xgb1_probs >= xgb_threshold3q, "Churned", "Retained")
+pred_churn1xgb <- factor(pred_churn1xgb, 
+                     levels = levels(test_set$Class))
+xgb_cm1 <- confusionMatrix(pred_churn1xgb,
+                          test_set$Class,
+                          positive = "Churned")
+xgb_cm1
+table(reduced_df$Class)
+xgb1_probs <- predict(Model_xgb1,
+                     newdata = test_set,
+                     type = "prob")
+
+roc_xgb1 <- roc(response = test_set$Class,
+               predictor = xgb1_probs$Churned)
+plot(roc_glm, col = "blue", lwd = 3, main = "XGBoost: All Pred ROC-Curve")
+auc(roc_xgb1)
+
+xgb1_probs <- xgb1_probs$Churned #captures the case we're interested in predicting
+pred_churn1xgb <- ifelse(xgb1_probs >= xgb_thresholdavg, "Churned", "Retained")
+pred_churn1xgb <- factor(pred_churn1xgb, 
+                     levels = levels(test_set_rf$Class))
+xgb_cm1 <- confusionMatrix(pred_churn1xgb,
+                          test_set$Class,
+                          positive = "Churned")
+xgb_cm1
+
+xgb_table <- data.frame(Model =c("XGB Default",
+                                 "XGB Model 1",
+                                 "XGB Model 2",
+                                 "XGB Model 3",
+                                 "XGB Model 4"),
+                        Threshold =c(0.5,0.0007,0.0025,0.0131,0.008),
+                        Recall =c(0.118,0.975,0.966,0.832,0.882),
+                        Precision =c(0.999,0.260,0.507,0.838,0.760),
+                        `Bal Accuracy` =c(0.558,0.617,0.737,0.835,0.821))
+xgb_table %>%
+  flextable()
+
+
+xgb_best_tbl <- data.frame(Model = c("XGB Model 3"),
+                           Threshold = c(0.0131),
+                           Recall = c(0.832),
+                           Precision = c(0.838),
+                           Bal_Accuracy = c(0.835),
+                           Captured_At_Risk = c(0.007))
+flextable(xgb_best_tbl)
+```
+
+```{r}
+#Capturing PR-AUC for xgboost best model
+xgb1_probs <- predict(Model_xgb1,
+                     newdata = test_set_rf,
+                     type = "prob")
+
+pr_xgb1 <- pr.curve(
+  scores.class0 = xgb1_probs$Churned[test_set$Class == "Churned"],
+  scores.class1 = xgb1_probs$Churned[test_set$Class == "Retained"],
+  curve = TRUE
+)
+
+pr_xgb1$auc.integral
+```
+
+```{r}
+#F2 Score
+precision_xgb <- xgb_cm1$byClass["Pos Pred Value"]
+recall_xgb <- xgb_cm1$byClass["Sensitivity"]
+
+xgb_f2 <- (5 * precision_xgb * recall_xgb) /
+((4 * precision_xgb) + recall_xgb)
+xgb_f2
+```
+
+```{r echo=FALSE}
+#Assessing thresholds based on primary_acct
+xgb1_probs <- predict(Model_xgb1,
+                     newdata = test_set,
+                     type = "prob")
+
+thresholds_tests <- test_set
+
+thresholds_tests$Actual_Class <- test_set$Class
+thresholds_tests$Pred_Prob_C <- xgb1_probs$Churn
+head(thresholds_tests)
+
+thresholds_tests %>%
+  group_by(Primary_Acct) %>%
+  summarise(Avg_C_Prob = mean(Pred_Prob_C),
+            Actual_C_Rate = mean(Actual_Class == "Churned"),
+            n = n())
+head(thresholds_tests)
+
+pa1_threshold_avg = 0.01094538
+pa2_threshold_avg = 0.01598779
+pa3_threshold_avg = 0.01174898
+pa4_threshold_avg = 0.01504381
+
+xgb1_probs <- xgb1_probs$Churned #captures the case we're interested in predicting #AI_Help assessing thresholds based on different primary accounts
+pred_churn1xgb_test <- case_when(thresholds_tests$Primary_Acct == 4 & xgb1_probs >= pa4_threshold_avg ~ "Churned",
+                           thresholds_tests$Primary_Acct == 1 & xgb1_probs >= pa1_threshold_avg ~ "Churned",
+                           thresholds_tests$Primary_Acct == 3 & xgb1_probs >= pa3_threshold_avg ~ "Churned",
+                           thresholds_tests$Primary_Acct == 2 & xgb1_probs >= pa2_threshold_avg ~ "Churned",
+                           TRUE ~ "Retained")
+pred_churn1xgb_test <- factor(pred_churn1xgb_test, 
+                     levels = levels(test_set$Class))
+xgb_cm1_test <- confusionMatrix(pred_churn1xgb_test,
+                          test_set$Class,
+                          positive = "Churned")
+xgb_cm1_test
+```
+
+```{r echo =FALSE}
+xgb1_probs <- predict(Model_xgb1,
+                      newdata = test_set,
+                      type = "prob")
+
+overall_threshold <- 0.0131
+
+results_xgb <- data.frame(
+  Actual_Class = test_set$Class,
+  Predicted_Probability = xgb1_probs$Churned,
+  Predicted_Class = ifelse(
+    xgb1_probs$Churned >= overall_threshold,
+    "Churned",
+    "Retained"
+  )
+)
+
+head(results_xgb)
+```

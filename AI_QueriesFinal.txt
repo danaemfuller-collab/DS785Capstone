@@ -1,0 +1,141 @@
+For Quick search purposes, any line that I used AI on is captured with "#AI_Help"
+
+#############################
+####PREPROCESSING Queries####
+#############################
+Query for line 126: 
+when should I just ungroup() vs groups. = "drop"?
+Response:
+⭐ Use ungroup() when you want to remove grouping entirely.
+⭐ Use .groups = "drop" when you want summarise() to return an ungrouped result.
+
+Query for line 135:
+how would I capture on a multi-row granularity where I need to force it as TRUE if there's at least one TRUE?
+Response:
+You want group‑level logic where a group should be marked TRUE if any row inside that group is TRUE. 
+In dplyr, the exact tool for that is any() inside a grouped pipeline.
+
+Query for line 193:194:
+here's the issue I'm having. I am currently using cumsum() to capture num of months with atypical behavior. I'm struggling to iterate thorugh
+rows and having a reset in cases where typical behavior returns. is there a way to reset my count and just get the most recent? I already have 
+my data set to arrange(desc(EOM)). Example: month 1 == 1 taper_run, month 2-7 = 0 taper_run, mo 8 and 9 == taper_run 1. I want to capture months 
+8 and 9 as the taper_run, not from month 1, as there was typical behavior in the middle of the dataset.
+
+Response:
+  mutate(
+    taper_count = {
+      x <- atypical_bal
+      # reverse scan: count until first FALSE
+      r <- rle(x)
+      # rle() is in descending EOM order, so r$values[1] is the most recent run
+      if (r$values[1]) r$lengths[1] else 0
+    }
+  ) 
+  
+Query for line 229:
+How do I only have a single value per Rel_ID. I already group_by(Rel_ID), but I'm still getting duplicates.
+Response:
+keep first row per Rel_ID
+df %>% distinct(Rel_ID, .keep_all = TRUE)
+
+##################
+###EDA queries####
+##################
+#Most code referencing for this section was done from previous projects and course materials from DS705, DS740, and DS750
+
+Query for line 49:
+in R, can you remind me of the syntax to create a threshold to median input top 1%  using dplyr?
+Response:
+df <- df %>%
+  mutate(threshold = quantile(var1, 0.99, na.rm = TRUE))
+
+Query for Line 214:
+in r, how do I get the count of each of my primary accts split up the class 0 or 1?
+Response:
+table(df$primary_acct, df$class)
+
+###############################
+####Unsupervised ML queries####
+###############################
+#Most code referencing for this section was taken from notes and course materials for DS740
+
+Query for line 41:42:
+In association rules, is there a reasonable range of confidence or a standard for support?
+Response: 
+A common guideline is:
+
+Support	Interpretation
+< 0.1%	Often too rare unless the business value is very high
+0.1% - 1%	Can be useful in large datasets
+1% - 5%	Generally considered reasonably common
+> 5%	Very common pattern
+
+Query for line 349:
+what does it mean if there's nothing in my associations table?
+Response: 
+If your association rules table is completely empty, it usually means no rules met the criteria you specified.
+
+
+#############################
+####Supervised ML queries####
+#############################
+Query for line 73: I keep getting an error when running my glm in caret. The error is Error: At least one of the class levels is not a valid R variable name; This will cause errors when class probabilities are generated because the variables names will be converted to X0, X1 . Why is this happening? 
+Response: 
+This is a very common caret issue.
+
+The problem isn't your ctrl object itself. The problem is your class labels.
+Check your levels
+
+Run:
+levels(train_df$Class)
+Fix by renaming the factor levels
+
+train_df$Class <- factor(
+train_df$Class,
+levels = c(0, 1),
+labels = c("Retained", "Churn")
+)
+
+
+Query for line 94:
+Why isn't my ctrl working with these xvalidation parameters: ctrl <- trainControl(method = "cv", number = 5, classProbs = TRUE)?
+Response:
+but your trainControl() object does not include:
+summaryFunction = twoClassSummary
+
+
+Query for line 261:264:
+in R, how do I calculate the F1 and F2 scores? F2 makes more sense because of the data imbalance, right?
+Response:
+Yes, for your churn project, I think it's worth looking at F2 in addition to F1.
+
+You've mentioned before that:
+
+Churners are rare (~1.4%)
+Missing a churner is much more costly than falsely flagging a retained customer
+You estimated a missed churner is roughly 6× as costly as a false alarm
+
+That means recall (sensitivity) is more important to you than precision, which is exactly what F2 emphasizes.
+F_2 = 5 \times
+\frac{\text{Precision} \times \text{Recall}}
+{4\times\text{Precision}+\text{Recall}}
+
+
+Query for line 363:365:
+What is a more attractive way to display Variable importance than the VarImpPlot? How would I pull VarImp out to use in ggplot2? 
+Response:
+Absolutely. For a report or presentation, I think a horizontal ggplot bar chart looks much cleaner than the default varImpPlot()
+imp_df <- imp$importance %>%
+  tibble::rownames_to_column("Variable")
+
+Query for line 601:
+How would I apply multiple thresholds to my test data, based on a specific variable?
+Response:
+You can write the entire classification logic directly inside a case_when() by combining your grouping variable with the probability threshold:
+predicted_class = case_when(
+      var1 == 1 & churn_prob >= 0.20 ~ "Churn",
+      var1 == 2 & churn_prob >= 0.30 ~ "Churn",
+      var1 == 3 & churn_prob >= 0.40 ~ "Churn",
+      TRUE ~ "Retained"
+    )
+  )
